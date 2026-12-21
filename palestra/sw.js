@@ -1,14 +1,50 @@
-const CACHE = "palestra-v7";
-const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
-self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
-self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith("palestra-") && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+// Service worker dell'app Palestra (scope /palestra/).
+// - Precarica l'app al primo avvio: funziona offline da subito.
+// - Una versione nuova resta "in attesa" finché l'app non chiede di attivarla
+//   (pulsante "Aggiorna"), così non cambia sotto le mani durante una seduta.
+// - Non tocca le richieste a Supabase: sincronizzazione e notifiche vanno sempre in rete.
+const VERSION = "palestra-v8";
+const RUNTIME = "palestra-runtime";
+const SHELL = [
+  "./", "./index.html", "./app.css?v=8", "./data.js?v=8", "./app.js?v=8", "./manifest.webmanifest",
+  "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png",
+  "./fonts/barlow-condensed-latin-600-normal.woff2", "./fonts/barlow-condensed-latin-700-normal.woff2",
+  "./fonts/source-sans-3-latin-400-normal.woff2", "./fonts/source-sans-3-latin-600-normal.woff2",
+  "./fonts/source-sans-3-latin-700-normal.woff2",
+];
+
+self.addEventListener("install", e => {
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" })))));
+});
+self.addEventListener("message", e => {
+  if (e.data && e.data.type === "SKIP_WAITING") self.skipWaiting();
+});
+self.addEventListener("activate", e => {
+  e.waitUntil(caches.keys()
+    .then(ks => Promise.all(ks.filter(k => k.startsWith("palestra-") && k !== VERSION && k !== RUNTIME).map(k => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+
 self.addEventListener("fetch", e => {
-  if (e.request.method !== "GET") return;
-  e.respondWith(caches.open(CACHE).then(async cache => {
-    const cached = await cache.match(e.request, { ignoreSearch: true });
-    const network = fetch(e.request).then(res => { if (res && (res.ok || res.type === "opaque")) cache.put(e.request, res.clone()); return res; }).catch(() => cached);
-    return cached || network;
-  }));
+  const req = e.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.hostname.endsWith(".supabase.co")) return;              // sempre in rete
+  if (url.origin === self.location.origin) {
+    if (req.mode === "navigate") {                                // la pagina: dalla versione attiva
+      e.respondWith(caches.match("./index.html", { cacheName: VERSION }).then(r => r || fetch(req)));
+      return;
+    }
+    e.respondWith(caches.match(req, { cacheName: VERSION }).then(r => r || fetch(req)));
+    return;
+  }
+  if (url.hostname === "cdn.jsdelivr.net") {                       // libreria di sincronizzazione
+    e.respondWith(caches.open(RUNTIME).then(async c => {
+      const hit = await c.match(req);
+      const net = fetch(req).then(res => { if (res && res.ok) c.put(req, res.clone()); return res; }).catch(() => hit);
+      return hit || net;
+    }));
+  }
 });
 
 // ----------------------------- notifiche push (Supabase, funzione "palestra") ---------------
